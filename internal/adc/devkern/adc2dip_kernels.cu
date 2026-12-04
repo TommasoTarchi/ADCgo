@@ -9,7 +9,7 @@
 // transcriptions of internal/adc/dip/satelem.go (singlet/triplet …Elem), which is pinned to the
 // dense blocks by TestSatelliteScalarMatchesDense; the orientation logic (which config is the
 // block's row) transcribes satscalar.go elem() and is pinned by TestSatelliteScalarApplyEqualsDense.
-// So the host tests fix the physics; the on-hardware parity test (dip/matfree_cuda_test.go)
+// So the host tests fix the physics; the on-hardware parity test (dip/matfree_device_test.go)
 // fixes only the C transcription.
 //
 // Like the SIP c22 kernel (adc4_kernels.cu), each thread scans all candidate column groups with a
@@ -17,7 +17,7 @@
 // with no shared hole. (Bucketing the candidates to O(G·k), as the host block applier does, is the
 // scale follow-up; this kernel matches the SIP precedent's loop-the-columns shape first.)
 //
-// Build: nvcc -O3 -c adc2dip_kernels.cu -o adc2dip_kernels.o  (see cuda_kernels.go go:generate)
+// Build: scripts/gpu/cuda_kernels.sh (nvcc) or scripts/gpu/hip_kernels.sh (hipify-perl + hipcc).
 
 #include <cuda_runtime.h>
 
@@ -447,7 +447,7 @@ int adc2_dip_fill_sat(int nslot, int spin, int norb, int parts, int maxElems,
     // tolerated elsewhere without being cleared (EnablePeerAccess treats
     // cudaErrorPeerAccessAlreadyEnabled, 704, as benign) — without this reset the next launcher
     // to look would report that stale status as its own launch failure.
-    cudaGetLastError();
+    (void)cudaGetLastError();
     dip_fill_sat<<<grid, T>>>(nslot, spin, norb, parts, kind,
                               rowO0, rowO1, rowO2, colO0, colO1, colO2,
                               rowVOff, rowNv, colVOff, colNv, bufOff, virs,
@@ -483,7 +483,7 @@ int adc2_dip_sat_apply(int nsat, int njii, int nijk, int b, int ldIn, int ldOut,
     // tolerated elsewhere without being cleared (EnablePeerAccess treats
     // cudaErrorPeerAccessAlreadyEnabled, 704, as benign) — without this reset the next launcher
     // to look would report that stale status as its own launch failure.
-    cudaGetLastError();
+    (void)cudaGetLastError();
     dip_sat_apply<<<(rows + T - 1) / T, T>>>(nsat, njii, nijk, b, ldIn, ldOut, mainOff, norb, parts, spin,
                                              rowLo, rowHi, outRowOff,
                                              rw, jg, ig, eri, eps, osym, xin, yout);

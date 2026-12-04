@@ -2,8 +2,8 @@
 //
 // Device counterpart of internal/adc/sip/matfree.go newWert2MatFree: recomputes the
 // coupling elements on the fly (reading a device-resident ERI tensor) so the ~n2·n3·8-byte
-// block never occupies VRAM. Compiled with nvcc into an object linked by the cuda-tagged
-// cgo shim (see cuda_kernels.go); the launchers are extern "C".
+// block never occupies VRAM. Compiled with nvcc (for ROCm: translated by HIPIFY, then
+// hipcc) into an object linked by the cgo shim kernels_gpu.go; the launchers are extern "C".
 //
 // Deterministic two-pass design: one thread per OUTPUT element (a 2h1p row in the forward
 // pass, a 3h2p column in the transpose pass), so each output is summed by a single thread
@@ -20,7 +20,7 @@
 // Keeping the register accumulator would have required holding b of them, and b is unbounded
 // on the SIP path — that is the register-tiling follow-up, not something to do here.
 //
-// Build: nvcc -O3 -c adc4_kernels.cu -o adc4_kernels.o   (see cuda_kernels.go go:generate)
+// Build: scripts/gpu/cuda_kernels.sh (nvcc) or scripts/gpu/hip_kernels.sh (hipify-perl + hipcc).
 
 #include <cuda_runtime.h>
 
@@ -286,7 +286,7 @@ __global__ void c22_apply(int n2, int b, int ldIn, int ldOut, int mainOff, int n
     }
 }
 
-// ---- extern "C" launchers (called from cuda_kernels.go via cgo) ----
+// ---- extern "C" launchers (called from kernels_gpu.go via cgo) ----
 
 extern "C" {
 
@@ -307,7 +307,7 @@ int adc4_c22_apply(int n2, int b, int ldIn, int ldOut, int mainOff, int norb, in
     // tolerated elsewhere without being cleared (EnablePeerAccess treats
     // cudaErrorPeerAccessAlreadyEnabled, 704, as benign) — without this reset the next launcher
     // to look would report that stale status as its own launch failure.
-    cudaGetLastError();
+    (void)cudaGetLastError();
     c22_apply<<<(n2 + T - 1) / T, T>>>(n2, b, ldIn, ldOut, mainOff, norb, nocc,
                                        K, L, Vir, Typ, eri, eps, xin, yout);
     return (int)cudaGetLastError();
@@ -330,7 +330,7 @@ int adc4_wert2_apply(int n2, int n3, int b, int ldIn, int ldOut, int mainOff, in
     // tolerated elsewhere without being cleared (EnablePeerAccess treats
     // cudaErrorPeerAccessAlreadyEnabled, 704, as benign) — without this reset the next launcher
     // to look would report that stale status as its own launch failure.
-    cudaGetLastError();
+    (void)cudaGetLastError();
     wert2_fwd<<<(n2 + T - 1) / T, T>>>(n2, n3, b, ldIn, ldOut, mainOff, off3, norb, nocc, rw, cl,
                                        xin, yout, eri);
     wert2_trans<<<(n3 + T - 1) / T, T>>>(n2, n3, b, ldIn, ldOut, mainOff, off3, norb, nocc, rw, cl,
