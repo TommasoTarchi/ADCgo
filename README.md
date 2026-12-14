@@ -72,7 +72,7 @@ pip install pyscf numpy
 | Double ionization | DIP-ADC(2) | `-dip` |
 | Single ionization | non-Dyson IP-ADC(2) / IP-ADC(3) | `-sip -order 2\|3` |
 | Core single ionization | CVS Dyson IP-ADC(4) | `-sip -order 4 -core` |
-| Auger / ICD / ETMD spectrum | decay-channel classification | `-spectrum` |
+| Meitner-Auger / ICD / ETMD spectrum | decay-channel classification | `-spectrum` |
 | Decay widths and lifetimes | Fano-ADC(2)x / ADC(2,2) with Stieltjes imaging | `-fano` |
 | Transition dipoles | RASSI-like ion→ion emission, Dyson photoionization, core→valence X-ray emission | `-tdm` |
 
@@ -113,20 +113,43 @@ go run ./cmd/adcgo -fcidump testdata/h2o.fcidump -sip -order 4 -core 0 -sym 0
 The bare core diagonal is Koopmans-level; use the solver as-is for relative core-state
 structure, not absolute core binding energies.
 
-### Decay-channel spectrum — Auger / ICD / ETMD
+### Decay-channel spectrum — Meitner-Auger / ICD / ETMD
 
 Solve and classify in one pass, emitting a stick-spectrum JSON (rendered by
 [`cmd/plotspec`](#plotting)). DIP needs `-mo` (channels are built from atom-resolved populations).
 `-init-atom` picks the core-ionized site; `-group NAME=col,~col` defines composite or
-passive sites (a bare `-group` opens an interactive prompt).
+passive sites (a bare `-group` opens an interactive prompt). Channels relative to the initial
+site A: `Meitner-Auger@A`, `ICD:A->B`, `ETMD(2):A->B`, `ETMD(3)@A`.
+
+A DIP final state does not record where the initial vacancy was, so those labels assume it is on
+`-init-atom`. For decay in both directions use `-holes` instead (needs `-mo`):
+
+- DIP: each final state split by where its two holes sit, `A^-2` or `A^-1 B^-1`. No initial site assumed.
+- SIP: each state split by where its hole sits, `A^-1`, from a Mulliken analysis of its main-space
+  overlaps. Overlaps below `-coeff-thresh` are not listed, so their share is `vacancy site unresolved`.
+  A threshold c hides at most nocc·c²·100/ps of a state: at 55 occupied orbitals and `-ps-thresh 1`,
+  0.1 can hide whole states, 0.001 at most 0.55% of one.
+- `plotspec -mode panel` pairs the two: a vacancy on A decaying to `A^-1 B^-1` is ICD, to `A^-2`
+  Meitner-Auger, to `B^-2` ETMD(2). Panel (c) shows the mechanisms summed over directions; with
+  `-directional` one curve per direction (`ICD:A->B`, `ETMD(2):A->B`, ...) and a key per panel.
+- Panel (b) divides each DIP stick among the mechanisms by where the vacancies that feed it sit:
+  the part of an `A^-2` stick fed from A is Meitner-Auger, the part fed from B is ETMD(2).
+- What cannot be assigned (unresolved vacancies, final states above every SIP state) is one
+  `vacancy site unresolved` curve in panel (c) and draws no sticks.
+- Colours: Meitner-Auger orange, ICD blue, ETMD green, one shade per initial site (darkest first).
 
 ```sh
 go run ./cmd/adcgo -fcidump testdata/h2o_dzp.fcidump -dip -mo testdata/h2o_dzp.mo.json \
     -solver dense -sym all -spectrum -init-atom O
 
-# treat both H as a passive "water" site: only Auger@wat survives
+# treat both H as a passive "water" site: only Meitner-Auger@wat survives
 go run ./cmd/adcgo -fcidump testdata/h2o_dzp.fcidump -dip -mo testdata/h2o_dzp.mo.json \
     -solver dense -sym all -spectrum -group "wat=O,~H1,~H2" -init-atom wat
+
+# hole-resolved DIP and SIP, then the direction-resolved panel
+go run ./cmd/adcgo -convert run.dip.json -dip -holes -mo run.mo.json -group="A=..." -group="B=..." -out dip.holes.json
+go run ./cmd/adcgo -convert run.sip.json -sip -holes -mo run.mo.json -group="A=..." -group="B=..." -out sip.holes.json
+go run ./cmd/plotspec -mode panel -directional -sip sip.holes.json -dip dip.holes.json -out panel.pdf
 ```
 
 ### Decay widths and lifetimes — `-fano`
@@ -334,7 +357,7 @@ window*, so `-xrange` zooms rescale them. The mode is picked with `-mode`:
 | `stack` | several spectrum JSONs (`-stack` / `-stack-manifest`) | **energy-offset waterfall** — one envelope per conformer, baselined at its relative energy |
 
 ```sh
-# Decay-channel spectrum (Auger/ICD/ETMD)
+# Decay-channel spectrum (Meitner-Auger/ICD/ETMD)
 go run ./cmd/plotspec -in spec.json -out spectrum.png -fwhm 1.2
 
 # Transition-dipole spectrum from a -tdm run
@@ -396,6 +419,7 @@ topics` lists them all; `adcgo -h all` is the unabridged flag dump.
 | `-bare` | off | emit a bare per-state stick spectrum (energy + pole strength, one `states` channel); implies `-spectrum` |
 | `-convert FILE` | — | convert an existing `-dip`/`-sip` solver document JSON into its bare spectrum (no re-solve); needs `-dip` or `-sip` |
 | `-init-atom A` | O | initial core-ionized site (spectrum) |
+| `-holes` | off | hole-resolved spectrum, no initial site assumed: DIP `A^-2`/`A^-1 B^-1`, SIP `A^-1`; needs `-mo`, implies `-spectrum` |
 | `-group SPEC` | — | decay-site grouping `NAME=col,~col` (repeatable; bare = interactive) |
 | `-min-weight` / `-min-fraction` / `-include-zero` | 0 / 0 / off | channel thresholds (spectrum) |
 | `-st-ratio R` | 3.0 | singlet:triplet ratio recorded in spectrum meta |

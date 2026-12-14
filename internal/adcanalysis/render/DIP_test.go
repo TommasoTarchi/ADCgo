@@ -44,12 +44,12 @@ func TestBuildFlattensStateIntoLines(t *testing.T) {
 		t.Errorf("skipped = %d, want 0", skipped)
 	}
 
-	// One line per surviving channel: Auger@O, two ICDs, ETMD(2) (0.0008) and
-	// ETMD(3) (0.0002), all above the default zero floor.
-	if len(spec.Lines) != 5 {
-		t.Fatalf("got %d lines, want 5: %+v", len(spec.Lines), spec.Lines)
+	// One line per surviving channel: Meitner-Auger@O, two ICDs, two ETMD(2)
+	// (0.0004 each) and ETMD(3)@O (0.0002), all above the default zero floor.
+	if len(spec.Lines) != 6 {
+		t.Fatalf("got %d lines, want 6: %+v", len(spec.Lines), spec.Lines)
 	}
-	if got := spec.Channels; len(got) != 5 || got[0] != "Auger@O" || got[4] != "ETMD(3)" {
+	if got := spec.Channels; len(got) != 6 || got[0] != "Meitner-Auger@O" || got[5] != "ETMD(3)@O" {
 		t.Errorf("canonical channels = %v", got)
 	}
 	// Every line inherits the state's energy/spin/irrep/ref.

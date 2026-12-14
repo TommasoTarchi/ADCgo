@@ -86,20 +86,17 @@ func BuildDIP(files []*model.OutFile, sites []model.Site, opts DIPOptions) (spec
 
 	spec = &Spectrum{
 		Meta: Meta{
-			Kind:       "dip",
-			Molecule:   opts.Molecule,
-			Basis:      opts.Basis,
-			PointGroup: opts.PointGroup,
-			InitialIonization: Ionization{
-				Atom:    opts.InitialAtom,
-				Orbital: opts.InitialOrbital,
-			},
+			Kind:                "dip",
+			Molecule:            opts.Molecule,
+			Basis:               opts.Basis,
+			PointGroup:          opts.PointGroup,
+			InitialIonization:   Ionization{Atom: opts.InitialAtom, Orbital: opts.InitialOrbital},
 			Irreps:              irrepLabels(files),
 			EnergyUnit:          "eV",
 			SingletTripletRatio: opts.SingletTripletRatio,
 			SourceFiles:         opts.SourceFiles,
 		},
-		Channels: canonicalChannels(opts.InitialAtom, sites),
+		Channels: classify.CanonicalChannels(opts.InitialAtom, sites),
 	}
 
 	passive := classify.PassiveSet(sites)
@@ -126,36 +123,6 @@ func BuildDIP(files []*model.OutFile, sites []model.Site, opts DIPOptions) (spec
 		}
 	}
 	return spec, skipped, nil
-}
-
-// canonicalChannels lists every channel the classifier can produce for these
-// sites, in the same stable order Classify emits them: Auger@A, one ICD:A->B
-// per other site (in site order), then ETMD(2) and ETMD(3). This is the full
-// menu the plotting layer can choose to overlay/stack, independent of which
-// channels a given state actually populates.
-//
-// ETMD channels are only listed when the grouping can support them: ETMD(2)
-// lands both holes on a single neighbour site (needs >=1 site other than A) and
-// ETMD(3) on two distinct neighbour sites (needs >=2). With a single site there
-// is nowhere but A for the holes to go, so only Auger@A is possible — see
-// classify.Classify, which gates the same way.
-func canonicalChannels(initialAtom string, sites []model.Site) []string {
-	out := []string{"Auger@" + initialAtom}
-	others := 0
-	for _, s := range sites {
-		if s.Name == initialAtom {
-			continue
-		}
-		others++
-		out = append(out, "ICD:"+initialAtom+"->"+s.Name)
-	}
-	if others >= 1 {
-		out = append(out, "ETMD(2)")
-	}
-	if others >= 2 {
-		out = append(out, "ETMD(3)")
-	}
-	return out
 }
 
 // irrepLabels returns the sorted distinct irrep numbers present, as strings.

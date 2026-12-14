@@ -1,14 +1,19 @@
 // Package classify maps a state's two-hole population row to decay channels
-// relative to a user-specified initial core-ionized atom.
+// relative to a user-specified initial core-ionized site.
 //
 // The physics (decay_analyzer_sketch.md §1): a core hole on site A decays into
 // a dicationic state with two valence holes. Where those two holes sit relative
-// to A *is* the decay channel:
+// to A *is* the decay channel, and each channel that leaves a hole off A is
+// labelled by its direction A->B:
 //
-//	both holes on A             -> local Auger ("Auger@A"),  from one-site A
-//	one hole on A, one on B     -> ICD         ("ICD:A->B"), from two-site A/B
-//	both holes on one site B!=A -> ETMD(2)     ("ETMD(2)"),  from one-site B
-//	holes on two sites B,C != A -> ETMD(3)     ("ETMD(3)"),  from two-site B/C
+//	both holes on A              -> local Meitner-Auger ("Meitner-Auger@A"), one-site A
+//	one hole on A, one on B      -> ICD     ("ICD:A->B"),     from two-site A/B
+//	both holes on one site B!=A  -> ETMD(2) ("ETMD(2):A->B"), from one-site B
+//	holes on two sites B,C != A  -> ETMD(3) ("ETMD(3)@A"),    from two-site B/C
+//
+// ETMD(3) is summed over the neighbour pairs B/C and labelled by the initial site
+// alone: resolving it per pair would grow the channel list quadratically in the
+// number of sites.
 //
 // The popana table already decomposes each state into one-site and two-site
 // atomic weights, so v1 classification is a routing of the PopRow's named
@@ -123,7 +128,7 @@ func PassiveSet(sites []model.Site) map[string]bool {
 //     passive.
 //
 // The configuration's keys are preserved, so a halved intra-site two-site weight
-// still folds into its single Site in Regroup (e.g. O/~H1 -> Auger@wat at half
+// still folds into its single Site in Regroup (e.g. O/~H1 -> Meitner-Auger@wat at half
 // weight). With no passive columns the row is returned unchanged.
 func Discount(row model.PopRow, passive map[string]bool) model.PopRow {
 	if len(passive) == 0 {
@@ -171,13 +176,13 @@ type Options struct {
 
 	// MinFraction drops any channel whose weight, as a fraction of the row's
 	// total two-hole population, is below MinFraction (range 0..1). This is the
-	// "Auger if one-site-on-A weight > x% of total" cutoff from the design doc
+	// "Meitner-Auger if one-site-on-A weight > x% of total" cutoff from the design doc
 	// (§7, Risk #2), applied uniformly to every channel. Default 0 disables it.
 	// Ignored when the row total is non-positive.
 	MinFraction float64
 
 	// IncludeZero emits the full canonical channel set for the given groups
-	// (Auger@A, one ICD:A->B per other group, and ETMD) even when a weight is
+	// (Meitner-Auger@A, ICD:A->B and ETMD(2):A->B per other group, ETMD(3)@A) even when a weight is
 	// zero or below the thresholds, giving a stable, identically-keyed channel
 	// list across every state. Default false: only surviving channels appear.
 	IncludeZero bool
@@ -190,9 +195,7 @@ func DefaultOptions() Options {
 }
 
 // ValidateInitialAtom reports whether initialAtom names one of the sites.
-// Callers should run this once (it is a user-config check), then call Classify
-// per state. Classify itself tolerates an unknown site by reporting zero Auger
-// weight, so a missing validation degrades gracefully rather than panicking.
+// Callers run this once (a user-config check), then call Classify per state.
 func ValidateInitialAtom(initialAtom string, sites []model.Site) error {
 	for _, s := range sites {
 		if s.Name == initialAtom {
@@ -207,33 +210,48 @@ func ValidateInitialAtom(initialAtom string, sites []model.Site) error {
 		initialAtom, strings.Join(names, ", "))
 }
 
+// CanonicalChannels lists every channel Classify can produce for the initial
+// site and these sites, in the order Classify emits them: Meitner-Auger@A, then
+// ICD:A->B for each other site, then ETMD(2):A->B for each other site, then
+// ETMD(3)@A when there are at least two other sites.
+func CanonicalChannels(initial string, sites []model.Site) []string {
+	var others []string
+	for _, s := range sites {
+		if s.Name != initial {
+			others = append(others, s.Name)
+		}
+	}
+	out := []string{augerName(initial)}
+	for _, b := range others {
+		out = append(out, icdName(initial, b))
+	}
+	for _, b := range others {
+		out = append(out, etmd2Name(initial, b))
+	}
+	if len(others) >= 2 {
+		out = append(out, etmd3Name(initial))
+	}
+	return out
+}
+
 // Classify routes a single state's two-hole population row onto decay channels,
 // relative to the initial core-ionized site A == initialAtom. The row should
-// already be site-keyed (see Regroup); its keys are treated as site names.
-//
-// Weights are read from the row, never invented: Auger@A is the one-site weight
-// on A; each ICD:A->B is the two-site A/B weight; ETMD(2) aggregates the
-// one-site weight on every other site (both holes on one neighbour), and
-// ETMD(3) the two-site weight between two non-A sites (holes on two
-// neighbours). The returned slice is in a stable canonical order — Auger@A,
+// already be site-keyed (see Regroup). Weights are read from the row, never
+// invented. The returned slice is in a stable canonical order — Meitner-Auger@A,
 // then ICD:A->B for each other site in `sites` order, then any ICD partners not
-// present in `sites`, then ETMD(2), then ETMD(3) — filtered per opts.
-//
-// An unknown initialAtom is not an error here (use ValidateInitialAtom for
-// that): its one-site weight is simply absent, so Auger@A is zero and the
-// population flows to ICD/ETMD as the row dictates.
+// in `sites`, then ETMD(2):A->B in the same partner order, then ETMD(3)@A —
+// filtered per opts.
 func Classify(initialAtom string, sites []model.Site, row model.PopRow, opts Options) []model.Channel {
 	total := row.Sum()
 
-	// Auger@A: both holes on the initial atom.
+	// Meitner-Auger@A: both holes on the initial atom.
 	auger := model.Channel{
-		Name:   "Auger@" + initialAtom,
+		Name:   augerName(initialAtom),
 		Weight: row.OneSite[initialAtom],
 	}
 
-	// ICD:A->B: accumulate two-site weight for every pair that includes A,
-	// keyed by the partner atom B. We tolerate either key ordering ("A/B" or
-	// "B/A").
+	// ICD:A->B: two-site weight for every pair that includes A, keyed by the
+	// partner atom B. Tolerate either key ordering.
 	icd := make(map[string]float64)
 	for key, w := range row.TwoSite {
 		a, b, ok := splitPair(key)
@@ -248,25 +266,23 @@ func Classify(initialAtom string, sites []model.Site, row model.PopRow, opts Opt
 		}
 	}
 
-	// ETMD: no hole on A. The two-centre process ETMD(2) lands both holes on a
-	// single neighbour site (one-site weight on a site != A); the three-centre
-	// process ETMD(3) puts the holes on two different neighbour sites (two-site
-	// weight whose pair does not involve A). Both require neighbour sites to land
-	// holes on: ETMD(2) needs >=1 site other than A, ETMD(3) needs >=2. With a
-	// single site (A only) the holes have nowhere but A to go, so neither channel
-	// exists and only Auger@A is emitted.
+	// ETMD: no hole on A. ETMD(2):A->B lands both holes on the single neighbour
+	// site B (one-site weight on B != A); ETMD(3)@A puts the holes on two
+	// different neighbour sites (two-site weight whose pair excludes A). ETMD(2)
+	// needs >=1 site other than A, ETMD(3) needs >=2.
 	others := 0
 	for _, s := range sites {
 		if s.Name != initialAtom {
 			others++
 		}
 	}
-	var etmd2, etmd3 float64
+	etmd2 := make(map[string]float64)
 	for name, w := range row.OneSite {
 		if name != initialAtom {
-			etmd2 += w
+			etmd2[name] += w
 		}
 	}
+	var etmd3 float64
 	for key, w := range row.TwoSite {
 		a, b, ok := splitPair(key)
 		if !ok {
@@ -277,10 +293,7 @@ func Classify(initialAtom string, sites []model.Site, row model.PopRow, opts Opt
 		}
 	}
 
-	// Assemble in canonical order. ICD partners are emitted first in `groups`
-	// order (skipping A itself), then any leftover partners alphabetically so
-	// nothing is silently dropped.
-	out := make([]model.Channel, 0, len(icd)+3)
+	out := make([]model.Channel, 0, len(icd)+len(etmd2)+2)
 	add := func(c model.Channel) {
 		if keep(c.Weight, total, opts) {
 			out = append(out, c)
@@ -289,30 +302,38 @@ func Classify(initialAtom string, sites []model.Site, row model.PopRow, opts Opt
 
 	add(auger)
 
-	seen := make(map[string]bool, len(icd))
-	for _, s := range sites {
-		if s.Name == initialAtom {
-			continue
+	// Partners in `sites` order, then any partner the row names outside `sites`
+	// alphabetically, so nothing is silently dropped.
+	partners := func(weights map[string]float64) []string {
+		var names []string
+		seen := make(map[string]bool, len(weights))
+		for _, s := range sites {
+			if s.Name == initialAtom {
+				continue
+			}
+			seen[s.Name] = true
+			names = append(names, s.Name)
 		}
-		seen[s.Name] = true
-		add(model.Channel{Name: icdName(initialAtom, s.Name), Weight: icd[s.Name]})
-	}
-	var leftover []string
-	for partner := range icd {
-		if !seen[partner] {
-			leftover = append(leftover, partner)
+		var leftover []string
+		for p := range weights {
+			if !seen[p] {
+				leftover = append(leftover, p)
+			}
 		}
-	}
-	sort.Strings(leftover)
-	for _, partner := range leftover {
-		add(model.Channel{Name: icdName(initialAtom, partner), Weight: icd[partner]})
+		sort.Strings(leftover)
+		return append(names, leftover...)
 	}
 
+	for _, b := range partners(icd) {
+		add(model.Channel{Name: icdName(initialAtom, b), Weight: icd[b]})
+	}
 	if others >= 1 {
-		add(model.Channel{Name: "ETMD(2)", Weight: etmd2})
+		for _, b := range partners(etmd2) {
+			add(model.Channel{Name: etmd2Name(initialAtom, b), Weight: etmd2[b]})
+		}
 	}
 	if others >= 2 {
-		add(model.Channel{Name: "ETMD(3)", Weight: etmd3})
+		add(model.Channel{Name: etmd3Name(initialAtom), Weight: etmd3})
 	}
 
 	return out
@@ -332,8 +353,18 @@ func keep(weight, total float64, opts Options) bool {
 	return true
 }
 
+// augerName builds the "Meitner-Auger@A" label.
+func augerName(a string) string { return "Meitner-Auger@" + a }
+
 // icdName builds the "ICD:A->B" label.
 func icdName(a, b string) string { return "ICD:" + a + "->" + b }
+
+// etmd2Name builds the "ETMD(2):A->B" label: vacancy on A, both final holes on B.
+func etmd2Name(a, b string) string { return "ETMD(2):" + a + "->" + b }
+
+// etmd3Name builds the "ETMD(3)@A" label: vacancy on A, the final holes on two
+// other sites.
+func etmd3Name(a string) string { return "ETMD(3)@" + a }
 
 // splitPair splits a popana two-site key ("O/H1") into its two group names.
 // It reports ok=false for a malformed key (no separator or an empty side).

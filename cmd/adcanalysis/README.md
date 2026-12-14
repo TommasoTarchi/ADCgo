@@ -63,7 +63,7 @@ bin/plotspec -in W1_siteA.sip.json -out W1_siteA.png -total "SIP" -xrange 8-40
 
 | `-mode` | Reads | Optional metadata | Channels are |
 |---|---|---|---|
-| `dip` (default) | every `adcdip*.out` in the directory, sorted | `dip.in` | decay channels (Auger / ICD / ETMD) |
+| `dip` (default) | every `adcdip*.out` in the directory, sorted | `dip.in` | decay channels (Meitner-Auger / ICD / ETMD) |
 | `sip` | `ADC.out` | `scf_adc.in` | molecular orbitals |
 
 A DIP run writes one file per irrep, so all of them are globbed and merged into
@@ -88,10 +88,10 @@ A core hole on site A decays to a dicationic state with two valence holes.
 
 | Both holes | Channel | Label |
 |---|---|---|
-| on A | local Auger | `Auger@A` |
+| on A | local Meitner-Auger | `Meitner-Auger@A` |
 | one on A, one on B | ICD | `ICD:A->B` |
-| both on one site B ≠ A | ETMD(2) | `ETMD(2)` |
-| on two sites B, C ≠ A | ETMD(3) | `ETMD(3)` |
+| both on one site B ≠ A | ETMD(2) | `ETMD(2):A->B` |
+| on two sites B, C ≠ A | ETMD(3) | `ETMD(3)@A` (summed over the pairs B, C) |
 
 The `&popana` table already decomposes each final state into one-site and
 two-site atomic weights, so classification is a *routing* of named population

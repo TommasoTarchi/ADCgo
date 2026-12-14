@@ -2,10 +2,12 @@ package spectrum
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 
 	"github.com/leiaSQ/ADCgo/internal/adc/analyze"
+	"github.com/leiaSQ/ADCgo/internal/adc/mo"
 )
 
 // DIPOptions configures BuildDIP. Classify carries the channel thresholds; the
@@ -39,20 +41,17 @@ func BuildDIP(secs []analyze.Sector, sites []Site, opts DIPOptions) (spec *Spect
 
 	spec = &Spectrum{
 		Meta: Meta{
-			Kind:       "dip",
-			Molecule:   opts.Molecule,
-			Basis:      opts.Basis,
-			PointGroup: opts.PointGroup,
-			InitialIonization: Ionization{
-				Atom:    opts.InitialAtom,
-				Orbital: opts.InitialOrbital,
-			},
+			Kind:                "dip",
+			Molecule:            opts.Molecule,
+			Basis:               opts.Basis,
+			PointGroup:          opts.PointGroup,
+			InitialIonization:   Ionization{Atom: opts.InitialAtom, Orbital: opts.InitialOrbital},
 			Irreps:              dipIrrepLabels(secs),
 			EnergyUnit:          "eV",
 			SingletTripletRatio: opts.SingletTripletRatio,
 			SourceFiles:         opts.SourceFiles,
 		},
-		Channels: canonicalChannels(opts.InitialAtom, sites),
+		Channels: CanonicalChannels(opts.InitialAtom, sites),
 	}
 
 	passive := PassiveSet(sites)
@@ -80,6 +79,219 @@ func BuildDIP(secs []analyze.Sector, sites []Site, opts DIPOptions) (spec *Spect
 		}
 	}
 	return spec, skipped, nil
+}
+
+// BuildDIPHoles is BuildDIP without an initial site: every state's population,
+// discounted for passive columns and folded into the sites, is split by where its
+// two holes sit (FinalHoles: A^-2, A^-1 B^-1), and each line carries those sites.
+// opts.InitialAtom and opts.InitialOrbital are not used. A final state does not
+// record where the initial vacancy was, so this is the form whose decay
+// directions a plotting layer can resolve from the initial states' own holes
+// (BuildSIPHoles) instead of assuming them. States without a population are
+// skipped and counted, as in BuildDIP.
+func BuildDIPHoles(secs []analyze.Sector, sites []Site, opts DIPOptions) (spec *Spectrum, skipped int, err error) {
+	if len(sites) == 0 {
+		return nil, 0, fmt.Errorf("a hole-resolved spectrum needs at least one site")
+	}
+	spec = &Spectrum{
+		Meta: Meta{
+			Kind:                "dip",
+			Molecule:            opts.Molecule,
+			Basis:               opts.Basis,
+			PointGroup:          opts.PointGroup,
+			Irreps:              dipIrrepLabels(secs),
+			EnergyUnit:          "eV",
+			SingletTripletRatio: opts.SingletTripletRatio,
+			SourceFiles:         opts.SourceFiles,
+		},
+		Channels: CanonicalHoles(sites),
+	}
+	passive := PassiveSet(sites)
+	for _, sec := range secs {
+		for i := range sec.States {
+			s := &sec.States[i]
+			if s.Pop == nil {
+				skipped++
+				continue
+			}
+			ref := fmt.Sprintf("irrep%d/s%d/#%d", sec.Irrep, sec.Spin, s.Index)
+			row := Row{OneSite: s.Pop.OneSite, TwoSite: s.Pop.TwoSite, EnergyEV: s.EnergyEV}
+			row = Regroup(Discount(row, passive), sites)
+			for _, ch := range FinalHoles(sites, row, opts.Classify) {
+				spec.Lines = append(spec.Lines, Line{
+					Energy:    s.EnergyEV,
+					Intensity: ch.Weight,
+					Channel:   ch.Name,
+					Spin:      sec.Spin,
+					Irrep:     sec.Irrep,
+					StateRef:  ref,
+					PSPercent: s.PSPercent,
+					Sites:     ch.Sites,
+				})
+			}
+		}
+	}
+	return spec, skipped, nil
+}
+
+// SIPHoleCoverage summarizes how much of the pole strength the hole analysis of
+// BuildSIPHoles could locate: a solver document lists only the main-space overlaps
+// above its coefficient threshold (-coeff-thresh), so Σ coeff² falls short of
+// ps/100, and a state whose every overlap is below it lists none.
+type SIPHoleCoverage struct {
+	States   int     // states with a positive pole strength
+	Located  float64 // Σ over states of the located share (Σ listed coeff²)
+	Total    float64 // Σ over states of ps/100
+	NoListed int     // states that list no overlap at all
+}
+
+// UnresolvedChannel labels the part of a SIP state's pole strength whose hole site
+// BuildSIPHoles cannot locate. Its lines carry no Sites.
+const UnresolvedChannel = "vacancy site unresolved"
+
+// BuildSIPHoles splits every single-ionization state by where its hole sits, one
+// line per (state, site) labelled HoleName1 ("A^-1") and carrying [A] in Sites.
+//
+// The hole of a state is its main-space (1h) amplitude vector over the MOs, the
+// listed overlaps <i|: c_i. In the AO basis it is v = Σ_i c_i C_i, and its share
+// on site A is the Mulliken charge q_A = Σ_{p in A} v_p (S v)_p: the one-hole form
+// of the analysis BuildDIP's populations come from, cross terms between orbitals
+// included. A labelled sidecar instead assigns each MO to one atom (the IAO
+// assignment the Fano layer uses) and q_A = Σ_{i on A} c_i². Passive columns
+// belong to their site here: a hole there is still a vacancy on that unit.
+//
+// Only the overlaps the document lists can be located: the site lines hold the
+// population of the listed part of the hole, Σ_A q_A = Σ listed coeff², and are
+// NOT scaled up to the pole strength, since that would assume the unlisted part
+// of the hole sits where the listed part does. The rest, ps/100 - Σ listed coeff²,
+// is one UnresolvedChannel line per state with no Sites. A state's lines thus
+// sum to ps/100, its bare-spectrum intensity. A threshold c hides at most
+// n·c² of a state (n main-space orbitals), so the unresolved share of a state
+// of pole strength ps is bounded by n·c²·100/ps: choose c from the weakest
+// state kept (-ps-thresh) and the share that may stay unresolved.
+func BuildSIPHoles(secs []analyze.SIPSector, md *mo.Data, sites []Site, opts SIPOptions) (*Spectrum, SIPHoleCoverage, error) {
+	var cov SIPHoleCoverage
+	if md == nil {
+		return nil, cov, fmt.Errorf("a hole-resolved SIP spectrum needs the MO sidecar (-mo)")
+	}
+	if len(sites) == 0 {
+		return nil, cov, fmt.Errorf("a hole-resolved spectrum needs at least one site")
+	}
+	siteIdx := make(map[string]int, len(sites))
+	for i, s := range sites {
+		if len(s.Members) == 0 {
+			siteIdx[s.Name] = i
+		}
+		for _, m := range s.Members {
+			siteIdx[m] = i
+		}
+	}
+	atomSite := make([]int, len(md.AtomNames))
+	for a, name := range md.AtomNames {
+		i, ok := siteIdx[name]
+		if !ok {
+			return nil, cov, fmt.Errorf("sidecar atom %q is in no site", name)
+		}
+		atomSite[a] = i
+	}
+
+	spec := &Spectrum{
+		Meta: Meta{
+			Kind:        "sip",
+			Molecule:    opts.Molecule,
+			Basis:       opts.Basis,
+			PointGroup:  opts.PointGroup,
+			Irreps:      sipIrrepLabels(secs),
+			EnergyUnit:  "eV",
+			SourceFiles: opts.SourceFiles,
+		},
+	}
+	for _, s := range sites {
+		spec.Channels = append(spec.Channels, HoleName1(s.Name))
+	}
+	spec.Channels = append(spec.Channels, UnresolvedChannel)
+
+	nao := md.NAO
+	v := make([]float64, nao)
+	q := make([]float64, len(sites))
+	for _, sec := range secs {
+		for i := range sec.States {
+			st := &sec.States[i]
+			if st.PSPercent <= 0 {
+				continue
+			}
+			ps := st.PSPercent / 100
+			ref := fmt.Sprintf("irrep%d/s%d/#%d", sec.Irrep, sec.Spin, st.Index)
+			line := func(intensity float64, channel string, sites []string) Line {
+				return Line{Energy: st.EnergyEV, Intensity: intensity, Channel: channel, Spin: sec.Spin,
+					Irrep: sec.Irrep, StateRef: ref, PSPercent: st.PSPercent, Sites: sites}
+			}
+			cov.States++
+			cov.Total += ps
+			if len(st.Main) == 0 {
+				cov.NoListed++
+				spec.Lines = append(spec.Lines, line(ps, UnresolvedChannel, nil))
+				continue
+			}
+			for k := range q {
+				q[k] = 0
+			}
+			var listed float64
+			for _, w := range st.Main {
+				col := w.Orbital - 1
+				if col < 0 || col >= md.NMO {
+					return nil, cov, fmt.Errorf("state %d of irrep %d lists MO %d, outside the sidecar's %d MOs",
+						st.Index, sec.Irrep, w.Orbital, md.NMO)
+				}
+				listed += w.Coeff * w.Coeff
+			}
+			if md.HasLabels {
+				for _, w := range st.Main {
+					a := md.OrbAtom[w.Orbital-1]
+					if a < 0 || a >= len(atomSite) {
+						return nil, cov, fmt.Errorf("MO %d is not assigned to an atom in the labelled sidecar", w.Orbital)
+					}
+					q[atomSite[a]] += w.Coeff * w.Coeff
+				}
+			} else {
+				for p := range v {
+					v[p] = 0
+				}
+				for _, w := range st.Main {
+					col := w.Orbital - 1
+					for p := range nao {
+						v[p] += w.Coeff * md.C.At(p, col)
+					}
+				}
+				for p := range nao {
+					a := md.AOAtom[p]
+					if a < 0 || a >= len(atomSite) || v[p] == 0 {
+						continue
+					}
+					var sv float64
+					for r := range nao {
+						sv += md.S.At(p, r) * v[r]
+					}
+					q[atomSite[a]] += v[p] * sv
+				}
+			}
+			// Σ_A q_A = Σ listed coeff² for orthonormal MOs, up to AOs outside every site
+			// (none once the sites cover the sidecar). listed can exceed ps/100 only by
+			// rounding in the document; the remainder is clamped at zero.
+			located := math.Min(listed, ps)
+			cov.Located += located
+			for k, s := range sites {
+				spec.Lines = append(spec.Lines, line(q[k]*located/listed, HoleName1(s.Name), []string{s.Name}))
+			}
+			if rest := ps - located; rest > 0 {
+				spec.Lines = append(spec.Lines, line(rest, UnresolvedChannel, nil))
+			}
+		}
+	}
+	if cov.States == 0 {
+		return nil, cov, fmt.Errorf("no SIP state with a positive pole strength")
+	}
+	return spec, cov, nil
 }
 
 // SIPOptions configures BuildSIP. The fields populate Meta; single ionization
@@ -252,30 +464,6 @@ func buildBare(states []bareState, kind string, irreps []string, opts BareOption
 		})
 	}
 	return spec
-}
-
-// canonicalChannels lists every channel the classifier can produce for these
-// sites, in the same stable order Classify emits them: Auger@A, one ICD:A->B per
-// other site (in site order), then ETMD(2) and ETMD(3). ETMD channels are only
-// listed when the grouping can support them (ETMD(2) needs >=1 site other than
-// A, ETMD(3) needs >=2), matching Classify's gating.
-func canonicalChannels(initialAtom string, sites []Site) []string {
-	out := []string{"Auger@" + initialAtom}
-	others := 0
-	for _, s := range sites {
-		if s.Name == initialAtom {
-			continue
-		}
-		others++
-		out = append(out, "ICD:"+initialAtom+"->"+s.Name)
-	}
-	if others >= 1 {
-		out = append(out, "ETMD(2)")
-	}
-	if others >= 2 {
-		out = append(out, "ETMD(3)")
-	}
-	return out
 }
 
 // orbLabel names an orbital channel, e.g. "MO 3 (sym 1)".

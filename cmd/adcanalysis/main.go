@@ -2,7 +2,8 @@
 //
 // It reads the adcdip{i}.out files of an ADC(2) double-ionization run, maps
 // each final dicationic state's two-hole population onto decay channels
-// (Auger / ICD / ETMD) relative to a chosen initial core-ionized atom, and
+// (Meitner-Auger / ICD / ETMD) relative to a chosen initial core-ionized atom,
+// and
 // writes a channel-resolved stick spectrum as JSON (schema: decay_analyzer_sketch.md §6).
 //
 // Usage:
@@ -20,7 +21,8 @@
 // The DIP pipeline is parse -> classify -> spectrum -> JSON. The population columns
 // are grouped into decay sites (via -group, or interactively on a terminal),
 // the initial ionization site is chosen (via -init-atom or interactively), and
-// channels — Auger, ICD, ETMD(2), ETMD(3) — are resolved against it. Channel
+// channels — Meitner-Auger@A, ICD:A->B, ETMD(2):A->B, ETMD(3)@A — are resolved
+// against it. Channel
 // thresholds and the singlet:triplet ratio are configurable via flags.
 package main
 
